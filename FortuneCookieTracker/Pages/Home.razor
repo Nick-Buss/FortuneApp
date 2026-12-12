@@ -1,0 +1,331 @@
+﻿@page "/"
+@using FortuneCookieTracker.Models
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
+@inject ILocalStorageService LocalStorage
+@inject IJSRuntime JS
+
+<PageTitle>Prediction Tracker</PageTitle>
+
+<div class="prediction-app">
+    <div class="tracker-shell">
+        <section class="tally-card" aria-label="Prediction tally">
+            <div class="tally-counts">
+                <span class="tally-count tally-true"><span class="tally-dot"></span>True <strong>@TrueCount</strong></span>
+                <span class="tally-count tally-not-true"><span class="tally-dot"></span>Not True <strong>@NotTrueCount</strong></span>
+            </div>
+            <div class="progress-track" role="img" aria-label="@($"{TrueCount} True and {NotTrueCount} Not True")">
+                <div class="progress-true" style="width: @($"{TruePercentage:0.##}%")"></div>
+                <div class="progress-not-true" style="width: @($"{NotTruePercentage:0.##}%")"></div>
+            </div>
+        </section>
+
+        @if (updateAvailable)
+        {
+            <section class="update-banner" role="status" aria-live="polite">
+                <div>
+                    <strong>Update Available</strong>
+                    <span>A newer version of FortuneApp is ready.</span>
+                </div>
+                <button type="button" class="update-button" @onclick="ApplyUpdateAsync">Update Now</button>
+            </section>
+        }
+        @if (!string.IsNullOrEmpty(updateMessage))
+        {
+            <p class="notification-message" role="status">@updateMessage</p>
+        }
+
+        <header class="tracker-header">
+            <div>
+                <p class="eyebrow">A little time will tell</p>
+                <h1>Prediction tracker</h1>
+            </div>
+            <button type="button" class="notification-button" @onclick="EnableNotifications">
+                Enable Notifications
+            </button>
+        </header>
+        @if (!string.IsNullOrEmpty(notificationMessage))
+        {
+            <p class="notification-message" role="status">@notificationMessage</p>
+        }
+
+        <section class="input-card" aria-labelledby="new-prediction-heading">
+            <h2 id="new-prediction-heading">Make a prediction</h2>
+            <form class="prediction-form" @onsubmit="AddPredictionAsync" @onsubmit:preventDefault>
+                <label class="visually-hidden" for="prediction-input">Your prediction</label>
+                <input id="prediction-input" @bind="newPrediction" @bind:event="oninput"
+                       placeholder="What do you think will happen?" maxlength="300" autocomplete="off" />
+                <button class="add-button" type="submit" aria-label="Add prediction" disabled="@string.IsNullOrWhiteSpace(newPrediction)">+</button>
+            </form>
+            <div class="reminder-row" aria-label="Choose a reminder interval">
+                <span class="reminder-label">Check back in</span>
+                <div class="reminder-options">
+                    @foreach (var option in ReminderOptions)
+                    {
+                        <button @key="option.Weeks" type="button"
+                                class="reminder-button @(selectedWeeks == option.Weeks ? "selected" : null)"
+                                aria-pressed="@(selectedWeeks == option.Weeks)"
+                                @onclick="() => SelectReminder(option.Weeks)">
+                            @option.Label
+                        </button>
+                    }
+                </div>
+            </div>
+        </section>
+
+        <section class="predictions-section" aria-labelledby="predictions-heading">
+            <div class="section-heading">
+                <div>
+                    <p class="eyebrow">Give it time</p>
+                    <h2 id="predictions-heading">Your predictions</h2>
+                </div>
+                <span class="prediction-total">@predictions.Count @(predictions.Count == 1 ? "prediction" : "predictions")</span>
+            </div>
+
+            <div class="predictions-list" aria-live="polite">
+                @if (predictions.Count == 0)
+                {
+                    <div class="empty-state">
+                        <span class="empty-icon" aria-hidden="true">✦</span>
+                        <p>Your first prediction starts here.</p>
+                        <span>Add one above and see what time reveals.</span>
+                    </div>
+                }
+                else
+                {
+                    @foreach (var prediction in OrderedPredictions)
+                    {
+                        <article @key="prediction.Id" class="prediction-item @(prediction.IsTrue is true ? "is-true" : prediction.IsTrue is false ? "is-not-true" : null)">
+                            <div class="prediction-copy">
+                                <p class="prediction-text">@prediction.Text</p>
+                                <p class="prediction-date">Check in <time datetime="@prediction.TargetCheckInDate.ToString("yyyy-MM-dd")">@prediction.TargetCheckInDate.ToString("MMMM d, yyyy")</time></p>
+                            </div>
+                            <div class="result-actions" aria-label="Mark prediction result">
+                                <button type="button" class="result-button true-button" aria-pressed="@(prediction.IsTrue is true)"
+                                        @onclick="() => MarkPredictionAsync(prediction.Id, true)">True</button>
+                                <button type="button" class="result-button not-true-button" aria-pressed="@(prediction.IsTrue is false)"
+                                        @onclick="() => MarkPredictionAsync(prediction.Id, false)">Not True</button>
+                            </div>
+                        </article>
+                    }
+                }
+            </div>
+        </section>
+    </div>
+</div>
+
+@code {
+    private const string StorageKey = "fortune-cookie-tracker.predictions.v1";
+    private readonly (int Weeks, string Label)[] ReminderOptions =
+    [
+        (1, "1 week"),
+        (2, "2 weeks"),
+        (4, "4 weeks"),
+        (8, "8 weeks")
+    ];
+
+    private List<PredictionItem> predictions = [];
+    private string newPrediction = string.Empty;
+    private string? notificationMessage;
+    private string? updateMessage;
+    private bool updateAvailable;
+    private int selectedWeeks = 1;
+
+    private int TrueCount => predictions.Count(prediction => prediction.IsTrue is true);
+    private int NotTrueCount => predictions.Count(prediction => prediction.IsTrue is false);
+    private int DecidedCount => TrueCount + NotTrueCount;
+    private double TruePercentage => DecidedCount == 0 ? 0 : (double)TrueCount / DecidedCount * 100;
+    private double NotTruePercentage => DecidedCount == 0 ? 0 : (double)NotTrueCount / DecidedCount * 100;
+
+    private IEnumerable<PredictionItem> OrderedPredictions => predictions
+        .OrderBy(prediction => prediction.TargetCheckInDate)
+        .ThenBy(prediction => prediction.Text, StringComparer.CurrentCultureIgnoreCase);
+
+    private IJSObjectReference? notificationsModule;
+    private IJSObjectReference? updateModule;
+    private DotNetObjectReference<Home>? updateCallback;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var savedPredictions = await LocalStorage.GetItemAsync(
+            StorageKey,
+            PredictionItemJsonContext.Default.PredictionItemArray);
+
+        predictions = savedPredictions?.ToList() ?? [];
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        try
+        {
+            updateModule = await JS.InvokeAsync<IJSObjectReference>("import", "./js/sw-update.js");
+            updateCallback = DotNetObjectReference.Create(this);
+            await updateModule.InvokeVoidAsync("initialize", updateCallback);
+        }
+        catch (JSException exception)
+        {
+            updateMessage = $"Could not check for app updates: {exception.Message}";
+        }
+
+        try
+        {
+            notificationsModule = await JS.InvokeAsync<IJSObjectReference>("import", "./js/notifications.js");
+            if (await notificationsModule.InvokeAsync<string>("getPermission") == "granted")
+            {
+                await DeliverDueNotificationsAsync();
+            }
+        }
+        catch (JSException exception)
+        {
+            notificationMessage = $"Notifications are unavailable: {exception.Message}";
+        }
+
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public Task OnUpdateAvailable()
+    {
+        updateAvailable = true;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    private async Task ApplyUpdateAsync()
+    {
+        if (updateModule is null)
+        {
+            updateMessage = "The app update could not be started. Reload the page and try again.";
+            return;
+        }
+
+        try
+        {
+            await updateModule.InvokeVoidAsync("applyUpdate");
+        }
+        catch (JSException exception)
+        {
+            updateMessage = $"Could not apply the app update: {exception.Message}";
+        }
+    }
+
+    private void SelectReminder(int weeks) => selectedWeeks = weeks;
+
+    private async Task AddPredictionAsync()
+    {
+        var text = newPrediction.Trim();
+        if (text.Length == 0)
+        {
+            return;
+        }
+
+        predictions.Add(new PredictionItem
+        {
+            Text = text,
+            TargetCheckInDate = DateTime.Today.AddDays(selectedWeeks * 7)
+        });
+
+        newPrediction = string.Empty;
+        await SavePredictionsAsync();
+    }
+
+    private async Task MarkPredictionAsync(Guid id, bool isTrue)
+    {
+        var prediction = predictions.FirstOrDefault(item => item.Id == id);
+        if (prediction is null)
+        {
+            return;
+        }
+
+        prediction.IsTrue = isTrue;
+        await SavePredictionsAsync();
+    }
+
+    private Task SavePredictionsAsync() => LocalStorage.SetItemAsync(
+        StorageKey,
+        predictions.ToArray(),
+        PredictionItemJsonContext.Default.PredictionItemArray).AsTask();
+
+    private async Task EnableNotifications()
+    {
+        notificationMessage = null;
+
+        try
+        {
+            notificationsModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/notifications.js");
+            var permission = await notificationsModule.InvokeAsync<string>("requestPermission");
+
+            if (permission != "granted")
+            {
+                notificationMessage = permission switch
+                {
+                    "denied" => "Notifications are blocked. Allow them in your browser or device settings to enable reminders.",
+                    "unsupported" => "This browser does not support notifications.",
+                    _ => "Notification permission was not granted."
+                };
+                return;
+            }
+
+            var sentCount = await DeliverDueNotificationsAsync();
+            notificationMessage = sentCount == 0
+                ? "Notifications enabled. No predictions are due for a reminder right now."
+                : $"Notifications enabled. Sent {sentCount} due reminder{(sentCount == 1 ? string.Empty : "s")}.";
+        }
+        catch (JSException exception)
+        {
+            notificationMessage = $"Could not enable notifications: {exception.Message}";
+        }
+    }
+
+    private async Task<int> DeliverDueNotificationsAsync()
+    {
+        if (notificationsModule is null)
+        {
+            return 0;
+        }
+
+        var duePredictions = predictions
+            .Where(item => item.IsTrue is null && !item.HasBeenNotified && item.TargetCheckInDate.Date <= DateTime.Today)
+            .ToArray();
+        var sentCount = 0;
+
+        foreach (var prediction in duePredictions)
+        {
+            var shown = await notificationsModule.InvokeAsync<bool>(
+                "showNotification",
+                prediction.Id.ToString(),
+                "A prediction is ready to check",
+                prediction.Text);
+
+            if (!shown)
+            {
+                continue;
+            }
+
+            prediction.HasBeenNotified = true;
+            await SavePredictionsAsync();
+            sentCount++;
+        }
+
+        return sentCount;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        updateCallback?.Dispose();
+
+        if (updateModule is not null)
+        {
+            await updateModule.DisposeAsync();
+        }
+
+        if (notificationsModule is not null)
+        {
+            await notificationsModule.DisposeAsync();
+        }
+    }
+}
