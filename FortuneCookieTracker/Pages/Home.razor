@@ -5,7 +5,7 @@
 @inject ILocalStorageService LocalStorage
 @inject IJSRuntime JS
 
-<PageTitle>Prediction Tracker</PageTitle>
+<PageTitle>Fortune Tracker</PageTitle>
 
 <div class="prediction-app">
     <div class="tracker-shell">
@@ -38,12 +38,48 @@
         <header class="tracker-header">
             <div>
                 <p class="eyebrow">A little time will tell</p>
-                <h1>Prediction tracker</h1>
+                <h1>Fortune Tracker</h1>
             </div>
-            <button type="button" class="notification-button" @onclick="EnableNotifications">
-                Enable Notifications
-            </button>
+            @if (notificationPermission == "granted")
+            {
+                <button type="button" class="notification-status-pill"
+                        aria-expanded="@notificationExpanded"
+                        aria-controls="notification-panel"
+                        @onclick="ToggleNotificationPanel">
+                    <span aria-hidden="true">🔔</span> Notifications On
+                </button>
+            }
         </header>
+        <section id="notification-panel"
+                 class="notification-panel @(IsNotificationPanelCollapsed ? "collapsed" : null)"
+                 aria-hidden="@IsNotificationPanelCollapsed"
+                 inert="@IsNotificationPanelCollapsed">
+            <div class="notification-card">
+                <div class="notification-copy">
+                    <h2>Notifications</h2>
+                    <p>
+                        @if (notificationPermission == "granted")
+                        {
+                            <text>Reminders are enabled. You’ll be notified when a prediction is due.</text>
+                        }
+                        else if (notificationPermission == "denied")
+                        {
+                            <text>Notifications are blocked. Allow them in your browser or device settings, then check again.</text>
+                        }
+                        else
+                        {
+                            <text>Enable notifications to get a reminder when your predictions are ready to check.</text>
+                        }
+                    </p>
+                </div>
+                @if (notificationPermission != "granted")
+                {
+                    <button type="button" class="notification-button" @onclick="EnableNotifications">
+                        Enable Notifications
+                    </button>
+                }
+            </div>
+        </section>
         @if (!string.IsNullOrEmpty(notificationMessage))
         {
             <p class="notification-message" role="status">@notificationMessage</p>
@@ -128,8 +164,12 @@
     private string newPrediction = string.Empty;
     private string? notificationMessage;
     private string? updateMessage;
+    private string notificationPermission = "default";
+    private bool notificationExpanded;
     private bool updateAvailable;
     private int selectedWeeks = 1;
+
+    private bool IsNotificationPanelCollapsed => notificationPermission == "granted" && !notificationExpanded;
 
     private int TrueCount => predictions.Count(prediction => prediction.IsTrue is true);
     private int NotTrueCount => predictions.Count(prediction => prediction.IsTrue is false);
@@ -175,8 +215,10 @@
         try
         {
             notificationsModule = await JS.InvokeAsync<IJSObjectReference>("import", "./js/notifications.js");
-            if (await notificationsModule.InvokeAsync<string>("getPermission") == "granted")
+            notificationPermission = await notificationsModule.InvokeAsync<string>("getPermission");
+            if (notificationPermission == "granted")
             {
+                notificationExpanded = false;
                 await DeliverDueNotificationsAsync();
             }
         }
@@ -210,6 +252,22 @@
         catch (JSException exception)
         {
             updateMessage = $"Could not apply the app update: {exception.Message}";
+        }
+    }
+
+    private async Task ToggleNotificationPanel()
+    {
+        try
+        {
+            notificationsModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/notifications.js");
+            notificationPermission = await notificationsModule.InvokeAsync<string>("getPermission");
+            notificationExpanded = notificationPermission != "granted" || !notificationExpanded;
+            notificationMessage = null;
+        }
+        catch (JSException exception)
+        {
+            notificationExpanded = true;
+            notificationMessage = $"Could not check notification status: {exception.Message}";
         }
     }
 
@@ -258,6 +316,7 @@
         {
             notificationsModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/notifications.js");
             var permission = await notificationsModule.InvokeAsync<string>("requestPermission");
+            notificationPermission = permission;
 
             if (permission != "granted")
             {
@@ -270,10 +329,9 @@
                 return;
             }
 
-            var sentCount = await DeliverDueNotificationsAsync();
-            notificationMessage = sentCount == 0
-                ? "Notifications enabled. No predictions are due for a reminder right now."
-                : $"Notifications enabled. Sent {sentCount} due reminder{(sentCount == 1 ? string.Empty : "s")}.";
+            notificationExpanded = false;
+            notificationMessage = null;
+            await DeliverDueNotificationsAsync();
         }
         catch (JSException exception)
         {
