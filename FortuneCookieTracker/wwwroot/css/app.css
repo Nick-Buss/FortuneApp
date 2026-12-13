@@ -334,9 +334,13 @@ body {
 }
 
 .add-button {
+    display: inline-flex;
     flex: 0 0 3.2rem;
+    align-items: center;
+    justify-content: center;
     width: 3.2rem;
     height: 3.2rem;
+    padding: 0;
     border: 0;
     border-radius: 0.7rem;
     background: #D61927;
@@ -413,10 +417,6 @@ body {
     margin-bottom: 1rem;
 }
 
-.predictions-section .section-heading .eyebrow {
-    color: #ffe2e4;
-}
-
 .predictions-section .prediction-total {
     color: #ffe2e4;
     font-size: 0.85rem;
@@ -444,9 +444,54 @@ body {
     max-height: min(44vh, 30rem);
     padding: 0.1rem 0.2rem 0.2rem 0;
     overscroll-behavior: contain;
+    touch-action: pan-y;
+}
+
+.prediction-swipe {
+    position: relative;
+    flex: 0 0 auto;
+    overflow: hidden;
+    max-height: 24rem;
+    border-radius: 0.75rem;
+    transition: max-height 340ms ease, margin-bottom 340ms ease, opacity 260ms ease;
+}
+
+.delete-reveal {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: stretch;
+    justify-content: flex-end;
+    overflow: hidden;
+    border-radius: 0.75rem;
+    background: #b32631;
+}
+
+.delete-reveal-button {
+    width: 5.5rem;
+    border: 0;
+    background: #b32631;
+    color: #fff;
+    font: inherit;
+    font-weight: 750;
+    cursor: pointer;
+}
+
+.delete-reveal-button:focus-visible {
+    outline: 3px solid #fff;
+    outline-offset: -4px;
+}
+
+.prediction-swipe.is-deleting {
+    max-height: 0;
+    margin-bottom: -0.75rem;
+    opacity: 0;
+    pointer-events: none;
 }
 
 .prediction-item {
+    position: relative;
+    z-index: 1;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -456,6 +501,19 @@ body {
     border-left: 0.3rem solid #bcbcbc;
     border-radius: 0.75rem;
     background: #fff;
+    transform: translateX(var(--swipe-offset, 0px));
+    transition: transform 220ms ease, opacity 220ms ease;
+    touch-action: pan-y;
+}
+
+.prediction-swipe.is-swiping .prediction-item {
+    transition: none;
+}
+
+.prediction-swipe.is-deleting .prediction-item {
+    transform: translateX(-110%);
+    opacity: 0;
+    transition: transform 240ms ease, opacity 220ms ease;
 }
 
 .prediction-item.is-true {
@@ -556,6 +614,31 @@ body {
 .empty-icon {
     color: #D61927;
     font-size: 1.8rem;
+}
+
+.celebration-overlay {
+    position: fixed;
+    z-index: 9999;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 180ms ease, visibility 180ms ease;
+}
+
+.celebration-overlay.visible {
+    opacity: 1;
+    visibility: visible;
+}
+
+.fireworks-animation,
+.fireworks-animation svg {
+    width: 100%;
+    height: 100%;
 }
 
 .visually-hidden {

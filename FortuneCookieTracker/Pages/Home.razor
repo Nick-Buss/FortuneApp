@@ -46,7 +46,7 @@
                         aria-expanded="@notificationExpanded"
                         aria-controls="notification-panel"
                         @onclick="ToggleNotificationPanel">
-                    <span aria-hidden="true">🔔</span> Notifications On
+                    Notifications On
                 </button>
             }
         </header>
@@ -112,13 +112,12 @@
         <section class="predictions-section" aria-labelledby="predictions-heading">
             <div class="section-heading">
                 <div>
-                    <p class="eyebrow">Give it time</p>
                     <h2 id="predictions-heading">Your predictions</h2>
                 </div>
                 <span class="prediction-total">@predictions.Count @(predictions.Count == 1 ? "prediction" : "predictions")</span>
             </div>
 
-            <div class="predictions-list" aria-live="polite">
+            <div @ref="predictionsListElement" class="predictions-list" aria-live="polite">
                 @if (predictions.Count == 0)
                 {
                     <div class="empty-state">
@@ -131,22 +130,33 @@
                 {
                     @foreach (var prediction in OrderedPredictions)
                     {
-                        <article @key="prediction.Id" class="prediction-item @(prediction.IsTrue is true ? "is-true" : prediction.IsTrue is false ? "is-not-true" : null)">
-                            <div class="prediction-copy">
-                                <p class="prediction-text">@prediction.Text</p>
-                                <p class="prediction-date">Check in <time datetime="@prediction.TargetCheckInDate.ToString("yyyy-MM-dd")">@prediction.TargetCheckInDate.ToString("MMMM d, yyyy")</time></p>
+                        <div @key="prediction.Id"
+                             class="prediction-swipe @(deletingPredictionIds.Contains(prediction.Id) ? "is-deleting" : null)"
+                             data-prediction-id="@prediction.Id">
+                            <div class="delete-reveal">
+                                <button type="button" class="delete-reveal-button" aria-label="Delete prediction: @prediction.Text"
+                                        @onclick="() => DeletePredictionAsync(prediction.Id)">Delete</button>
                             </div>
-                            <div class="result-actions" aria-label="Mark prediction result">
-                                <button type="button" class="result-button true-button" aria-pressed="@(prediction.IsTrue is true)"
-                                        @onclick="() => MarkPredictionAsync(prediction.Id, true)">True</button>
-                                <button type="button" class="result-button not-true-button" aria-pressed="@(prediction.IsTrue is false)"
-                                        @onclick="() => MarkPredictionAsync(prediction.Id, false)">Not True</button>
-                            </div>
-                        </article>
+                            <article class="prediction-item @(prediction.IsTrue is true ? "is-true" : prediction.IsTrue is false ? "is-not-true" : null)">
+                                <div class="prediction-copy">
+                                    <p class="prediction-text">@prediction.Text</p>
+                                    <p class="prediction-date">Check in <time datetime="@prediction.TargetCheckInDate.ToString("yyyy-MM-dd")">@prediction.TargetCheckInDate.ToString("MMMM d, yyyy")</time></p>
+                                </div>
+                                <div class="result-actions" aria-label="Mark prediction result">
+                                    <button type="button" class="result-button true-button" aria-pressed="@(prediction.IsTrue is true)"
+                                            @onclick="() => MarkPredictionAsync(prediction.Id, true)">True</button>
+                                    <button type="button" class="result-button not-true-button" aria-pressed="@(prediction.IsTrue is false)"
+                                            @onclick="() => MarkPredictionAsync(prediction.Id, false)">Not True</button>
+                                </div>
+                            </article>
+                        </div>
                     }
                 }
             </div>
         </section>
+    </div>
+    <div class="celebration-overlay @(showFireworks ? "visible" : null)" aria-hidden="true">
+        <div id="fireworks-animation" class="fireworks-animation"></div>
     </div>
 </div>
 
@@ -167,7 +177,10 @@
     private string notificationPermission = "default";
     private bool notificationExpanded;
     private bool updateAvailable;
+    private bool showFireworks;
     private int selectedWeeks = 1;
+    private ElementReference predictionsListElement;
+    private readonly HashSet<Guid> deletingPredictionIds = [];
 
     private bool IsNotificationPanelCollapsed => notificationPermission == "granted" && !notificationExpanded;
 
@@ -183,6 +196,8 @@
 
     private IJSObjectReference? notificationsModule;
     private IJSObjectReference? updateModule;
+    private IJSObjectReference? gestureModule;
+    private IJSObjectReference? celebrationModule;
     private DotNetObjectReference<Home>? updateCallback;
 
     protected override async Task OnInitializedAsync()
@@ -201,10 +216,11 @@
             return;
         }
 
+        updateCallback ??= DotNetObjectReference.Create(this);
+
         try
         {
             updateModule = await JS.InvokeAsync<IJSObjectReference>("import", "./js/sw-update.js");
-            updateCallback = DotNetObjectReference.Create(this);
             await updateModule.InvokeVoidAsync("initialize", updateCallback);
         }
         catch (JSException exception)
@@ -227,6 +243,18 @@
             notificationMessage = $"Notifications are unavailable: {exception.Message}";
         }
 
+        try
+        {
+            gestureModule = await JS.InvokeAsync<IJSObjectReference>("import", "./js/prediction-gestures.js");
+            await gestureModule.InvokeVoidAsync("initializeSwipeDelete", predictionsListElement, updateCallback);
+            celebrationModule = await JS.InvokeAsync<IJSObjectReference>("import", "./js/celebration.js");
+            await celebrationModule.InvokeVoidAsync("initialize", updateCallback);
+        }
+        catch (JSException exception)
+        {
+            updateMessage = $"Some interactive effects are unavailable: {exception.Message}";
+        }
+
         StateHasChanged();
     }
 
@@ -236,6 +264,43 @@
         updateAvailable = true;
         return InvokeAsync(StateHasChanged);
     }
+
+    [JSInvokable]
+    public Task OnFireworksCompleted()
+    {
+        showFireworks = false;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public async Task BeginDeletePrediction(string id)
+    {
+        if (!Guid.TryParse(id, out var predictionId) ||
+            !predictions.Any(prediction => prediction.Id == predictionId) ||
+            !deletingPredictionIds.Add(predictionId))
+        {
+            return;
+        }
+
+        await InvokeAsync(StateHasChanged);
+        try
+        {
+            await Task.Delay(340);
+            var prediction = predictions.FirstOrDefault(item => item.Id == predictionId);
+            if (prediction is not null)
+            {
+                predictions.Remove(prediction);
+                await SavePredictionsAsync();
+            }
+        }
+        finally
+        {
+            deletingPredictionIds.Remove(predictionId);
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private Task DeletePredictionAsync(Guid id) => BeginDeletePrediction(id.ToString());
 
     private async Task ApplyUpdateAsync()
     {
@@ -288,6 +353,25 @@
         });
 
         newPrediction = string.Empty;
+        showFireworks = true;
+
+        if (celebrationModule is not null)
+        {
+            try
+            {
+                showFireworks = await celebrationModule.InvokeAsync<bool>("playCelebration");
+            }
+            catch (JSException exception)
+            {
+                showFireworks = false;
+                notificationMessage = $"The celebration could not play: {exception.Message}";
+            }
+        }
+        else
+        {
+            showFireworks = false;
+        }
+
         await SavePredictionsAsync();
     }
 
@@ -299,7 +383,7 @@
             return;
         }
 
-        prediction.IsTrue = isTrue;
+        prediction.IsTrue = prediction.IsTrue == isTrue ? null : isTrue;
         await SavePredictionsAsync();
     }
 
@@ -384,6 +468,16 @@
         if (notificationsModule is not null)
         {
             await notificationsModule.DisposeAsync();
+        }
+
+        if (gestureModule is not null)
+        {
+            await gestureModule.DisposeAsync();
+        }
+
+        if (celebrationModule is not null)
+        {
+            await celebrationModule.DisposeAsync();
         }
     }
 }
