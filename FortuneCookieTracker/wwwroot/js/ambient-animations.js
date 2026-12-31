@@ -37,6 +37,7 @@ export async function playMagicSound() {
         throw new Error("The magic sound is not initialized.");
     }
 
+    magicSound.volume = 0.15;
     magicSound.currentTime = 0;
     await magicSound.play();
 }
