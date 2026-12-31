@@ -85,6 +85,11 @@
             <p class="notification-message" role="status">@notificationMessage</p>
         }
 
+        <div class="ambient-animation-stage" aria-hidden="true">
+            <div @ref="crystalBallElement" class="crystal-ball-animation"></div>
+            <div @ref="particleStreamElement" class="particle-stream-animation"></div>
+        </div>
+
         <section class="input-card" aria-labelledby="new-prediction-heading">
             <h2 id="new-prediction-heading">Make a prediction</h2>
             <form class="prediction-form" @onsubmit="AddPredictionAsync" @onsubmit:preventDefault>
@@ -155,9 +160,6 @@
             </div>
         </section>
     </div>
-    <div class="celebration-overlay @(showFireworks ? "visible" : null)" aria-hidden="true">
-        <div id="fireworks-animation" class="fireworks-animation"></div>
-    </div>
 </div>
 
 @code {
@@ -177,9 +179,10 @@
     private string notificationPermission = "default";
     private bool notificationExpanded;
     private bool updateAvailable;
-    private bool showFireworks;
     private int selectedWeeks = 1;
     private ElementReference predictionsListElement;
+    private ElementReference crystalBallElement;
+    private ElementReference particleStreamElement;
     private readonly HashSet<Guid> deletingPredictionIds = [];
 
     private bool IsNotificationPanelCollapsed => notificationPermission == "granted" && !notificationExpanded;
@@ -197,7 +200,7 @@
     private IJSObjectReference? notificationsModule;
     private IJSObjectReference? updateModule;
     private IJSObjectReference? gestureModule;
-    private IJSObjectReference? celebrationModule;
+    private IJSObjectReference? ambientAnimationsModule;
     private DotNetObjectReference<Home>? updateCallback;
 
     protected override async Task OnInitializedAsync()
@@ -247,8 +250,8 @@
         {
             gestureModule = await JS.InvokeAsync<IJSObjectReference>("import", "./js/prediction-gestures.js");
             await gestureModule.InvokeVoidAsync("initializeSwipeDelete", predictionsListElement, updateCallback);
-            celebrationModule = await JS.InvokeAsync<IJSObjectReference>("import", "./js/celebration.js");
-            await celebrationModule.InvokeVoidAsync("initialize", updateCallback);
+            ambientAnimationsModule = await JS.InvokeAsync<IJSObjectReference>("import", "./js/ambient-animations.js");
+            await ambientAnimationsModule.InvokeVoidAsync("initialize", crystalBallElement, particleStreamElement);
         }
         catch (JSException exception)
         {
@@ -262,13 +265,6 @@
     public Task OnUpdateAvailable()
     {
         updateAvailable = true;
-        return InvokeAsync(StateHasChanged);
-    }
-
-    [JSInvokable]
-    public Task OnFireworksCompleted()
-    {
-        showFireworks = false;
         return InvokeAsync(StateHasChanged);
     }
 
@@ -353,26 +349,32 @@
         });
 
         newPrediction = string.Empty;
-        showFireworks = true;
 
-        if (celebrationModule is not null)
+        if (ambientAnimationsModule is not null)
         {
             try
             {
-                showFireworks = await celebrationModule.InvokeAsync<bool>("playCelebration");
+                await ambientAnimationsModule.InvokeVoidAsync("playMagicSound");
             }
             catch (JSException exception)
             {
-                showFireworks = false;
-                notificationMessage = $"The celebration could not play: {exception.Message}";
+                updateMessage = $"Could not play the sound effect: {exception.Message}";
             }
-        }
-        else
-        {
-            showFireworks = false;
         }
 
         await SavePredictionsAsync();
+
+        if (ambientAnimationsModule is not null)
+        {
+            try
+            {
+                await ambientAnimationsModule.InvokeVoidAsync("playParticleStream");
+            }
+            catch (JSException exception)
+            {
+                updateMessage = $"Could not play the particle animation: {exception.Message}";
+            }
+        }
     }
 
     private async Task MarkPredictionAsync(Guid id, bool isTrue)
@@ -475,9 +477,10 @@
             await gestureModule.DisposeAsync();
         }
 
-        if (celebrationModule is not null)
+        if (ambientAnimationsModule is not null)
         {
-            await celebrationModule.DisposeAsync();
+            await ambientAnimationsModule.InvokeVoidAsync("dispose");
+            await ambientAnimationsModule.DisposeAsync();
         }
     }
 }

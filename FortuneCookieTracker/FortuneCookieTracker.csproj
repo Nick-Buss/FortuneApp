@@ -28,11 +28,6 @@
 
   <ItemGroup>
     <Folder Include="Icons\" />
-    <Folder Include="wwwroot\Animations\" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <None Include="wwwroot\Animations\yay.wav" />
   </ItemGroup>
 
 </Project>
